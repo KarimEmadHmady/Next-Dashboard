@@ -8,6 +8,7 @@ import en from "@/messages/en.json"
 import ar from "@/messages/ar.json"
 import {
   FiHome,
+  FiBarChart2,
   FiMapPin,
   FiLayers,
   FiShoppingCart,
@@ -45,6 +46,11 @@ const sidebarLinks = [
     href: "manager",
     labelKey: "sidebar.overview",
     icon: <FiHome className="w-5 h-5 text-blue-500 group-hover:text-blue-600 transition-colors duration-200" />,
+  },
+  {
+    href: "analytics",
+    labelKey: "sidebar.analytics",
+    icon: <FiBarChart2 className="w-5 h-5 text-indigo-500 group-hover:text-indigo-600 transition-colors duration-200" />,
   },
   {
     href: "area-manager",

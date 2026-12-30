@@ -9,277 +9,29 @@ import {
   CalendarDays,
   Receipt,
   Search,
-  Filter,
   Loader2,
   AlertCircle,
   ChevronLeft,
   ChevronRight,
-  Package,
-  MapPin,
   CreditCard,
-  Phone,
-  Mail,
-  Home,
+  Timer,
+  UserCheck,
 } from "lucide-react"
-import { useState, useEffect, useCallback, useMemo } from "react"
-import { FiX, FiShoppingCart, FiUser, FiCalendar, FiClock, FiCheckCircle } from "react-icons/fi"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { orderService } from "@/services/orderService"
 import { areaService } from "@/services/areaService"
 import { storeService } from "@/services/storeService"
-import { OrderItem, OrderStatus } from "@/types/order"
+import { OrderFilters, OrderItem, OrderStage, OrderStatusOption } from "@/types/order"
 import { AreaItem } from "@/types/area"
 import { StoreItem } from "@/types/store"
 import { useAppSelector } from "@/redux/hooks"
 import { selectCurrentUser } from "@/redux/features/auth/authSelectors"
+import OrderDetailsModal from "@/components/orders/OrderDetailsModal"
+import ElapsedTime from "@/components/orders/ElapsedTime"
+import { formatOrderDateTime, getStatusMeta, Locale, stageLabels } from "@/components/orders/orderPresentation"
 
-type Locale = "ar" | "en"
-
-const statusMeta: Record<
-  string,
-  { en: string; ar: string; className: string; dot: string }
-> = {
-  completed: {
-    en: "Completed",
-    ar: "مكتمل",
-    className: "bg-green-50 text-green-700 border-green-200",
-    dot: "bg-green-500",
-  },
-  processing: {
-    en: "Processing",
-    ar: "قيد التنفيذ",
-    className: "bg-yellow-50 text-yellow-700 border-yellow-200",
-    dot: "bg-yellow-500",
-  },
-  pending: {
-    en: "Pending",
-    ar: "قيد المراجعة",
-    className: "bg-blue-50 text-blue-700 border-blue-200",
-    dot: "bg-blue-500",
-  },
-  "on-hold": {
-    en: "On Hold",
-    ar: "معلق",
-    className: "bg-amber-50 text-amber-700 border-amber-200",
-    dot: "bg-amber-500",
-  },
-  cancelled: {
-    en: "Cancelled",
-    ar: "ملغي",
-    className: "bg-red-50 text-red-700 border-red-200",
-    dot: "bg-red-500",
-  },
-  refunded: {
-    en: "Refunded",
-    ar: "مسترد",
-    className: "bg-purple-50 text-purple-700 border-purple-200",
-    dot: "bg-purple-500",
-  },
-  failed: {
-    en: "Failed",
-    ar: "فاشل",
-    className: "bg-gray-100 text-gray-700 border-gray-300",
-    dot: "bg-gray-500",
-  },
-}
-
-function formatOrderDateTime(rawDate: string | null) {
-  if (!rawDate) return { date: "-", time: "-" }
-  try {
-    const d = new Date(rawDate)
-    if (isNaN(d.getTime())) {
-      // In case date string is "YYYY-MM-DD HH:mm:ss"
-      const parts = rawDate.split(" ")
-      return { date: parts[0] || rawDate, time: parts[1] || "-" }
-    }
-    return {
-      date: d.toISOString().split("T")[0],
-      time: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    }
-  } catch {
-    return { date: rawDate, time: "-" }
-  }
-}
-
-function OrderModal({
-  open,
-  onClose,
-  order,
-  locale,
-}: {
-  open: boolean
-  onClose: () => void
-  order: OrderItem | null
-  locale: Locale
-}) {
-  if (!open || !order) return null
-
-  const meta = statusMeta[order.status] || {
-    en: order.status,
-    ar: order.status,
-    className: "bg-gray-50 text-gray-700 border-gray-200",
-    dot: "bg-gray-400",
-  }
-
-  const { date, time } = formatOrderDateTime(order.date)
-  const isRTL = locale === "ar"
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 overflow-y-auto z-[99999]"
-      dir={isRTL ? "rtl" : "ltr"}
-    >
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-3xl relative animate-fade-in font-[Cairo] flex flex-col border border-gray-100 max-h-[90vh] my-6">
-        <button
-          onClick={onClose}
-          className="sticky top-0 right-0 self-end z-20 mt-4 mr-4 rtl:mr-auto rtl:ml-4 text-gray-400 hover:text-gray-700 text-3xl font-bold bg-white rounded-full p-1 cursor-pointer"
-        >
-          <FiX />
-        </button>
-
-        <div className="overflow-y-auto px-6 sm:px-10 pt-2 pb-10" style={{ maxHeight: "80vh" }}>
-          {/* Header */}
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
-            <div>
-              <h2 className="text-3xl font-extrabold text-gray-900 flex items-center gap-2">
-                <Receipt className="text-indigo-600" />
-                <span>
-                  {locale === "ar" ? "طلب رقم" : "Order"} #{order.orderNumber || order.id}
-                </span>
-              </h2>
-              <div className="text-xs text-gray-400 mt-1">
-                {locale === "ar" ? "التاريخ والوقت:" : "Date & Time:"} {date} • {time}
-              </div>
-            </div>
-
-            <div
-              className={`inline-flex items-center gap-2 border rounded-full px-3.5 py-1 text-sm font-semibold ${meta.className}`}
-            >
-              <span className={`w-2.5 h-2.5 rounded-full ${meta.dot}`} />
-              {meta[locale]}
-            </div>
-          </div>
-
-          {/* Details Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-            {/* Store & Location */}
-            <div className="bg-gray-50 p-5 rounded-2xl border border-gray-100 space-y-3">
-              <div className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                <Store size={17} className="text-cyan-600" />
-                {locale === "ar" ? "بيانات الفرع والمنطقة" : "Branch & Area Info"}
-              </div>
-
-              <div className="text-sm text-gray-700 flex items-center gap-2">
-                <span className="font-semibold text-gray-500">{locale === "ar" ? "الفرع:" : "Store:"}</span>
-                <span className="font-bold text-gray-900">{order.storeName || (locale === "ar" ? "غير محدد" : "Unassigned")}</span>
-              </div>
-
-              <div className="text-sm text-gray-700 flex items-center gap-2">
-                <span className="font-semibold text-gray-500">{locale === "ar" ? "المنطقة:" : "Area:"}</span>
-                <span className="text-gray-900">{order.areaName || (locale === "ar" ? "غير محدد" : "-")}</span>
-              </div>
-
-              {order.externalBranchId && (
-                <div className="text-xs text-gray-500 font-mono">
-                  {locale === "ar" ? "كود الفرع الخارجي:" : "Branch ID:"} {order.externalBranchId}
-                </div>
-              )}
-            </div>
-
-            {/* Customer Details */}
-            <div className="bg-gray-50 p-5 rounded-2xl border border-gray-100 space-y-3">
-              <div className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                <User size={17} className="text-indigo-600" />
-                {locale === "ar" ? "بيانات العميل" : "Customer Info"}
-              </div>
-
-              <div className="text-sm text-gray-700 flex items-center gap-2">
-                <span className="font-semibold text-gray-500">{locale === "ar" ? "الاسم:" : "Name:"}</span>
-                <span className="font-bold text-gray-900">
-                  {order.customer?.name || (locale === "ar" ? "عميل مباشر" : "Direct Customer")}
-                </span>
-              </div>
-
-              {order.customer?.email && (
-                <div className="text-sm text-gray-700 flex items-center gap-2">
-                  <Mail size={14} className="text-gray-400" />
-                  <span className="font-mono text-xs text-gray-800">{order.customer.email}</span>
-                </div>
-              )}
-
-              {order.customer?.phone && (
-                <div className="text-sm text-gray-700 flex items-center gap-2">
-                  <Phone size={14} className="text-gray-400" />
-                  <span className="font-mono text-xs text-gray-800">{order.customer.phone}</span>
-                </div>
-              )}
-
-              {order.customer?.address && (
-                <div className="text-sm text-gray-700 flex items-center gap-2">
-                  <Home size={14} className="text-gray-400 shrink-0" />
-                  <span className="text-xs text-gray-600 truncate">{order.customer.address}</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Line items (Products) */}
-          <div className="mb-6">
-            <h3 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-              <Package size={18} className="text-purple-600" />
-              {locale === "ar" ? "عناصر الطلب" : "Order Items"}
-              <span className="text-xs bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
-                {order.items.length}
-              </span>
-            </h3>
-
-            {order.items.length === 0 ? (
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 text-xs text-gray-500 text-center">
-                {locale === "ar" ? "لا توجد تفاصيل عناصر مسجلة لهذا الطلب" : "No item details available"}
-              </div>
-            ) : (
-              <div className="overflow-x-auto border border-gray-200 rounded-2xl">
-                <table className="min-w-full text-sm divide-y divide-gray-200">
-                  <thead className="bg-gray-50 text-xs font-semibold text-gray-700">
-                    <tr>
-                      <th className="px-4 py-3 text-start">{locale === "ar" ? "العنصر" : "Item"}</th>
-                      <th className="px-4 py-3 text-center">{locale === "ar" ? "الكمية" : "Qty"}</th>
-                      <th className="px-4 py-3 text-center">{locale === "ar" ? "السعر" : "Price"}</th>
-                      <th className="px-4 py-3 text-end">{locale === "ar" ? "الإجمالي" : "Total"}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 bg-white">
-                    {order.items.map((item, idx) => (
-                      <tr key={item.id || idx}>
-                        <td className="px-4 py-3 font-semibold text-gray-900">{item.name}</td>
-                        <td className="px-4 py-3 text-center text-gray-700">{item.quantity}</td>
-                        <td className="px-4 py-3 text-center font-mono text-gray-600">
-                          {item.price} {order.currency || "EGP"}
-                        </td>
-                        <td className="px-4 py-3 text-end font-bold font-mono text-gray-900">
-                          {item.total} {order.currency || "EGP"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Total Summary */}
-          <div className="p-4 bg-indigo-50 border border-indigo-100 rounded-2xl flex items-center justify-between">
-            <span className="text-base font-bold text-indigo-950">
-              {locale === "ar" ? "المبلغ الإجمالي:" : "Total Amount:"}
-            </span>
-            <span className="text-2xl font-extrabold text-indigo-700 font-mono">
-              {order.total} {order.currency || "EGP"}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
+/** New orders reach the backend within 15 seconds, so the list is refreshed as often */
+const REFRESH_MS = 15000
 
 const OrdersView = () => {
   const params = useParams()
@@ -291,17 +43,23 @@ const OrdersView = () => {
   const currentUser = useAppSelector(selectCurrentUser)
 
   const title = locale === "ar" ? "الطلبات" : "Orders"
-  const branchLabel = locale === "ar" ? "الفرع" : "Branch"
-  const totalLabel = locale === "ar" ? "الإجمالي" : "Total"
 
   const [orders, setOrders] = useState<OrderItem[]>([])
   const [totalOrders, setTotalOrders] = useState(0)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [isIncomplete, setIsIncomplete] = useState(false)
+  const [isStale, setIsStale] = useState(false)
 
   // Filters
   const [search, setSearch] = useState("")
+  const [debouncedSearch, setDebouncedSearch] = useState("")
+  const [stageFilter, setStageFilter] = useState("all")
+  const [dateFrom, setDateFrom] = useState("")
+  const [dateTo, setDateTo] = useState("")
+  const [sort, setSort] = useState("date-DESC")
   const [statusFilter, setStatusFilter] = useState("all")
   const [selectedAreaId, setSelectedAreaId] = useState("all")
   const [selectedStoreId, setSelectedStoreId] = useState("all")
@@ -309,9 +67,22 @@ const OrdersView = () => {
   // Options
   const [areas, setAreas] = useState<AreaItem[]>([])
   const [stores, setStores] = useState<StoreItem[]>([])
+  const [statuses, setStatuses] = useState<OrderStatusOption[]>([])
 
-  const [modalOpen, setModalOpen] = useState(false)
-  const [selectedOrder, setSelectedOrder] = useState<OrderItem | null>(null)
+  const [selectedOrderId, setSelectedOrderId] = useState<string | number | null>(null)
+  const latestRequest = useRef(0)
+
+  useEffect(() => {
+    orderService.getOrderStatuses().then(setStatuses).catch(() => {
+      // The filter then only offers "all"; the list itself still works
+    })
+  }, [])
+
+  // Wait until typing stops instead of sending a request per keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 400)
+    return () => clearTimeout(timer)
+  }, [search])
 
   // Load areas & stores options if actor is Operation Manager or Area Manager
   useEffect(() => {
@@ -345,36 +116,70 @@ const OrdersView = () => {
   }, [stores, selectedAreaId, currentUser])
 
   // Fetch orders from API
-  const fetchOrders = useCallback(async () => {
-    setLoading(true)
+  const fetchOrders = useCallback(async ({ silent = false } = {}) => {
+    const request = ++latestRequest.current
+    if (!silent) {
+      setLoading(true)
+      setLoadError(null)
+    }
     try {
+      const [orderby, order] = sort.split("-") as [OrderFilters["orderby"], OrderFilters["order"]]
       const res = await orderService.listOrders({
         page,
         limit: 20,
         status: statusFilter === "all" ? undefined : statusFilter,
-        search: search.trim() ? search.trim() : undefined,
+        stage: stageFilter === "all" ? undefined : stageFilter,
+        search: debouncedSearch || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        orderby,
+        order,
         areaId: selectedAreaId === "all" ? undefined : selectedAreaId,
         storeId: selectedStoreId === "all" ? undefined : selectedStoreId,
       })
 
+      if (request !== latestRequest.current) return // a newer request replaced this one
+      setLoadError(null)
+      setIsStale(false)
       setOrders(res.data)
+      setIsIncomplete(res.meta.complete === false)
       setTotalOrders(res.meta.total)
       setTotalPages(res.meta.totalPages || 1)
     } catch (e) {
-      console.error("Failed to fetch orders:", e)
+      if (request !== latestRequest.current) return
+      if (silent) {
+        setIsStale(true) // keep showing the last orders, and say so
+        return
+      }
+      setLoadError((e as Error).message)
       setOrders([])
     } finally {
-      setLoading(false)
+      if (request === latestRequest.current) setLoading(false)
     }
-  }, [page, statusFilter, search, selectedAreaId, selectedStoreId])
+  }, [page, statusFilter, stageFilter, debouncedSearch, dateFrom, dateTo, sort, selectedAreaId, selectedStoreId])
 
   useEffect(() => {
     fetchOrders()
   }, [fetchOrders])
 
+  // Not while a full load is running: a silent request would replace it
+  useEffect(() => {
+    if (loading) return
+    const timer = setInterval(() => {
+      if (!document.hidden) fetchOrders({ silent: true })
+    }, REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [fetchOrders, loading])
+
   return (
     <div className="min-h-screen p-4 sm:p-6 md:p-8" style={{ backgroundImage: "url('/background.jpg')", backgroundRepeat: "repeat" }}>
-      <OrderModal open={modalOpen} onClose={() => setModalOpen(false)} order={selectedOrder} locale={locale} />
+      <OrderDetailsModal
+        orderId={selectedOrderId}
+        onClose={() => setSelectedOrderId(null)}
+        onChanged={() => fetchOrders({ silent: true })}
+        locale={locale}
+        statuses={statuses}
+      />
       <div className="max-w-[1200px] mx-auto">
         {/* Header */}
         <motion.div
@@ -404,7 +209,7 @@ const OrdersView = () => {
 
             <div className="text-sm font-semibold text-gray-500 bg-white px-4 py-2 rounded-xl border border-gray-100 shadow-sm">
               {locale === "ar" ? "إجمالي الطلبات المسجلة:" : "Total Scoped Orders:"}{" "}
-              <span className="font-extrabold text-indigo-600">{totalOrders}</span>
+              <span className="font-extrabold text-indigo-600">{loadError ? "-" : totalOrders}</span>
             </div>
           </div>
         </motion.div>
@@ -434,16 +239,69 @@ const OrdersView = () => {
                 setStatusFilter(e.target.value)
                 setPage(1)
               }}
-              className="h-10 px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              className="h-10 max-w-full px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               <option value="all">{locale === "ar" ? "كل الحالات" : "All Statuses"}</option>
-              <option value="processing">{locale === "ar" ? "قيد التنفيذ (Processing)" : "Processing"}</option>
-              <option value="completed">{locale === "ar" ? "مكتمل (Completed)" : "Completed"}</option>
-              <option value="pending">{locale === "ar" ? "قيد المراجعة (Pending)" : "Pending"}</option>
-              <option value="on-hold">{locale === "ar" ? "معلق (On Hold)" : "On Hold"}</option>
-              <option value="cancelled">{locale === "ar" ? "ملغي (Cancelled)" : "Cancelled"}</option>
-              <option value="refunded">{locale === "ar" ? "مسترد (Refunded)" : "Refunded"}</option>
-              <option value="failed">{locale === "ar" ? "فاشل (Failed)" : "Failed"}</option>
+              {statuses.map((s) => (
+                <option key={s.slug} value={s.slug}>
+                  {getStatusMeta(s.slug, statuses)[locale]}
+                </option>
+              ))}
+            </select>
+
+            {/* Local stage filter */}
+            <select
+              value={stageFilter}
+              aria-label={locale === "ar" ? "مرحلة التشغيل" : "Local stage"}
+              onChange={(e) => {
+                setStageFilter(e.target.value)
+                setPage(1)
+              }}
+              className="h-10 max-w-full px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >
+              <option value="all">{locale === "ar" ? "كل المراحل" : "All stages"}</option>
+              {(Object.keys(stageLabels) as OrderStage[]).map((stage) => (
+                <option key={stage} value={stage}>
+                  {stageLabels[stage][locale]}
+                </option>
+              ))}
+            </select>
+
+            {/* Date range */}
+            {[
+              { value: dateFrom, set: setDateFrom, max: dateTo, min: "", label: locale === "ar" ? "من" : "From" },
+              { value: dateTo, set: setDateTo, max: "", min: dateFrom, label: locale === "ar" ? "إلى" : "To" },
+            ].map((field) => (
+              <label key={field.label} className="flex items-center gap-1.5 text-xs">
+                {field.label}
+                <input
+                  type="date"
+                  value={field.value}
+                  min={field.min || undefined}
+                  max={field.max || undefined}
+                  onChange={(e) => {
+                    field.set(e.target.value)
+                    setPage(1)
+                  }}
+                  className="h-10 px-2 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+              </label>
+            ))}
+
+            {/* Sorting */}
+            <select
+              value={sort}
+              aria-label={locale === "ar" ? "الترتيب" : "Sort"}
+              onChange={(e) => {
+                setSort(e.target.value)
+                setPage(1)
+              }}
+              className="h-10 max-w-full px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >
+              <option value="date-DESC">{locale === "ar" ? "الأحدث أولاً" : "Newest first"}</option>
+              <option value="date-ASC">{locale === "ar" ? "الأقدم أولاً" : "Oldest first"}</option>
+              <option value="total-DESC">{locale === "ar" ? "الأعلى قيمة" : "Highest total"}</option>
+              <option value="total-ASC">{locale === "ar" ? "الأقل قيمة" : "Lowest total"}</option>
             </select>
 
             {/* Area Filter (for Operation Manager) */}
@@ -455,7 +313,7 @@ const OrdersView = () => {
                   setSelectedStoreId("all")
                   setPage(1)
                 }}
-                className="h-10 px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                className="h-10 max-w-full px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
               >
                 <option value="all">{locale === "ar" ? "كل المناطق" : "All Areas"}</option>
                 {areas.map((a) => (
@@ -474,7 +332,7 @@ const OrdersView = () => {
                   setSelectedStoreId(e.target.value)
                   setPage(1)
                 }}
-                className="h-10 px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                className="h-10 max-w-full px-3 rounded-xl border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
               >
                 <option value="all">{locale === "ar" ? "كل الفروع" : "All Branches"}</option>
                 {availableStores.map((s) => (
@@ -487,11 +345,41 @@ const OrdersView = () => {
           </div>
         </div>
 
+        {isStale && !loadError && (
+          <div role="status" className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
+            {locale === "ar"
+              ? "تعذر تحديث القائمة. تظهر آخر طلبات تم تحميلها، وستُعاد المحاولة تلقائياً."
+              : "The list could not be refreshed. These are the last loaded orders; it will try again automatically."}
+          </div>
+        )}
+
+        {isIncomplete && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
+            {locale === "ar"
+              ? "عدد الطلبات تجاوز حد المزامنة، لذلك لا تظهر الطلبات الأقدم."
+              : "There are more orders than the sync limit, so the oldest ones are not included."}
+          </div>
+        )}
+
         {/* Orders Grid / Cards */}
         {loading ? (
           <div className="flex flex-col items-center justify-center p-16 bg-white rounded-3xl shadow-sm border border-gray-100">
             <Loader2 className="w-8 h-8 animate-spin text-indigo-600 mb-3" />
             <div className="text-gray-500 text-sm">{locale === "ar" ? "جارٍ جلب الطلبات..." : "Loading orders..."}</div>
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="flex flex-col items-center justify-center p-16 bg-white rounded-3xl shadow-sm border border-red-100 text-center">
+            <AlertCircle className="w-10 h-10 text-red-400 mb-2" />
+            <div className="text-gray-700 font-bold mb-1">
+              {locale === "ar" ? "تعذر تحميل الطلبات" : "Could not load orders"}
+            </div>
+            <div className="text-gray-500 text-xs mb-4">{loadError}</div>
+            <button
+              onClick={() => fetchOrders()}
+              className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold cursor-pointer"
+            >
+              {locale === "ar" ? "إعادة المحاولة" : "Try again"}
+            </button>
           </div>
         ) : orders.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-16 bg-white rounded-3xl shadow-sm border border-gray-100 text-center">
@@ -510,12 +398,7 @@ const OrdersView = () => {
               className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8"
             >
               {orders.map((o, idx) => {
-                const meta = statusMeta[o.status] || {
-                  en: o.status,
-                  ar: o.status,
-                  className: "bg-gray-50 text-gray-700 border-gray-200",
-                  dot: "bg-gray-400",
-                }
+                const meta = getStatusMeta(o.status, statuses)
                 const { date, time } = formatOrderDateTime(o.date)
 
                 return (
@@ -527,8 +410,7 @@ const OrdersView = () => {
                     whileHover={{ y: -3, scale: 1.01, transition: { duration: 0.2 } }}
                     className="bg-white rounded-2xl shadow-md hover:shadow-xl border border-gray-100 p-4 relative overflow-hidden cursor-pointer"
                     onClick={() => {
-                      setSelectedOrder(o)
-                      setModalOpen(true)
+                      setSelectedOrderId(o.id)
                     }}
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -546,6 +428,11 @@ const OrdersView = () => {
                             <span className={`w-2 h-2 rounded-full ${meta.dot}`} />
                             {meta[locale]}
                           </div>
+                          {o.local && (
+                            <div className="mt-1.5 ms-1 inline-flex items-center border rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-indigo-50 text-indigo-700 border-indigo-200">
+                              {stageLabels[o.local.stage][locale]}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -566,7 +453,7 @@ const OrdersView = () => {
                       <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-100 rounded-xl px-2.5 py-1.5 min-w-0">
                         <Store size={14} className="text-cyan-600 shrink-0" />
                         <div className="text-xs text-gray-700 truncate font-medium">
-                          {o.storeName || (locale === "ar" ? "فرع عام" : "General Store")}
+                          {o.storeName || o.externalBranchName || (locale === "ar" ? "فرع غير محدد" : "Branch not set")}
                         </div>
                       </div>
 
@@ -574,7 +461,7 @@ const OrdersView = () => {
                       <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-100 rounded-xl px-2.5 py-1.5 min-w-0">
                         <User size={14} className="text-indigo-600 shrink-0" />
                         <div className="text-xs text-gray-700 truncate font-medium">
-                          {o.customer?.name || (locale === "ar" ? "عميل" : "Customer")}
+                          {o.customer?.name || "-"}
                         </div>
                       </div>
 
@@ -586,6 +473,22 @@ const OrdersView = () => {
                         </div>
                       </div>
                     </div>
+
+                    {o.local && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
+                        <span className="inline-flex items-center gap-1.5">
+                          <UserCheck size={13} className="text-gray-400" />
+                          {o.local.assignedEmployee?.name || (locale === "ar" ? "غير معيّن" : "Unassigned")}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Timer size={13} className="text-gray-400" />
+                          {o.local.deliveredAt
+                            ? locale === "ar" ? "من الاستلام للتوصيل:" : "Received to delivered:"
+                            : locale === "ar" ? "منذ الاستلام:" : "Since received:"}
+                          <ElapsedTime start={o.local.receivedAt} end={o.local.deliveredAt} locale={locale} />
+                        </span>
+                      </div>
+                    )}
                   </motion.div>
                 )
               })}

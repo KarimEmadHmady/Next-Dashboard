@@ -206,6 +206,164 @@ export const initializeDatabase = async () => {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    // ================== Local order operations ==================
+    // WordPress stays the owner of the order itself; these tables hold only what happens locally.
+    // All DATETIME(3) columns below are UTC (written and read through utils/utc.util.js).
+
+    // 7. Table: order_details (one row per external order)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS order_details (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        external_order_id BIGINT UNSIGNED NOT NULL,
+        received_at DATETIME(3) NOT NULL,
+        discovery_source VARCHAR(20) NOT NULL,
+        external_created_at DATETIME(3) DEFAULT NULL,
+        external_updated_at DATETIME(3) DEFAULT NULL,
+        external_status VARCHAR(50) DEFAULT NULL,
+        external_status_as_of DATETIME(3) DEFAULT NULL,
+        external_branch_id INT DEFAULT NULL,
+        external_area_id INT DEFAULT NULL,
+        assigned_employee_id VARCHAR(36) DEFAULT NULL,
+        assigned_at DATETIME(3) DEFAULT NULL,
+        preparation_employee_id VARCHAR(36) DEFAULT NULL,
+        preparation_started_at DATETIME(3) DEFAULT NULL,
+        preparation_completed_at DATETIME(3) DEFAULT NULL,
+        delivery_employee_id VARCHAR(36) DEFAULT NULL,
+        delivery_started_by_id VARCHAR(36) DEFAULT NULL,
+        delivery_started_at DATETIME(3) DEFAULT NULL,
+        delivery_confirmed_by_id VARCHAR(36) DEFAULT NULL,
+        delivered_at DATETIME(3) DEFAULT NULL,
+        local_workflow_status ENUM('received','assigned','preparing','prepared','out_for_delivery','delivered')
+          NOT NULL DEFAULT 'received',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_order_details_external (external_order_id),
+        INDEX idx_order_details_stage (local_workflow_status),
+        INDEX idx_order_details_received (received_at),
+        INDEX idx_order_details_branch (external_branch_id),
+        CONSTRAINT fk_od_assignee FOREIGN KEY (assigned_employee_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_od_preparer FOREIGN KEY (preparation_employee_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_od_courier FOREIGN KEY (delivery_employee_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_od_handoff FOREIGN KEY (delivery_started_by_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_od_confirmer FOREIGN KEY (delivery_confirmed_by_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 8. Table: order_events (append-only ledger; the application never updates or deletes rows)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS order_events (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        external_event_id VARCHAR(191) DEFAULT NULL,
+        order_id BIGINT UNSIGNED NOT NULL,
+        event_type VARCHAR(60) NOT NULL,
+        title VARCHAR(255) NOT NULL,
+        description TEXT DEFAULT NULL,
+        old_value VARCHAR(255) DEFAULT NULL,
+        new_value VARCHAR(255) DEFAULT NULL,
+        actor_user_id VARCHAR(36) DEFAULT NULL,
+        actor_name_snapshot VARCHAR(255) DEFAULT NULL,
+        actor_role_snapshot VARCHAR(50) DEFAULT NULL,
+        source VARCHAR(40) NOT NULL,
+        occurred_at DATETIME(3) NOT NULL,
+        received_at DATETIME(3) NOT NULL,
+        metadata JSON DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_order_events_external (external_event_id),
+        INDEX idx_order_events_timeline (order_id, occurred_at, id),
+        INDEX idx_order_events_type (event_type, occurred_at),
+        CONSTRAINT fk_oe_order FOREIGN KEY (order_id) REFERENCES order_details(id),
+        CONSTRAINT fk_oe_actor FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 9. Table: order_assignments (history; the open row has unassigned_at = NULL)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS order_assignments (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        order_id BIGINT UNSIGNED NOT NULL,
+        employee_id VARCHAR(36) DEFAULT NULL,
+        assigned_by_user_id VARCHAR(36) DEFAULT NULL,
+        assigned_at DATETIME(3) NOT NULL,
+        unassigned_at DATETIME(3) DEFAULT NULL,
+        note VARCHAR(1000) DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_order_assignments_order (order_id, assigned_at),
+        INDEX idx_order_assignments_employee (employee_id),
+        CONSTRAINT fk_oa_order FOREIGN KEY (order_id) REFERENCES order_details(id),
+        CONSTRAINT fk_oa_employee FOREIGN KEY (employee_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_oa_assigner FOREIGN KEY (assigned_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 10. Table: order_notes (internal only, never sent to WordPress)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS order_notes (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        order_id BIGINT UNSIGNED NOT NULL,
+        note TEXT NOT NULL,
+        visibility ENUM('internal') NOT NULL DEFAULT 'internal',
+        created_by_user_id VARCHAR(36) DEFAULT NULL,
+        idempotency_key VARCHAR(100) DEFAULT NULL,
+        noted_at DATETIME(3) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_order_notes_idempotency (order_id, created_by_user_id, idempotency_key),
+        INDEX idx_order_notes_order (order_id, noted_at),
+        CONSTRAINT fk_on_order FOREIGN KEY (order_id) REFERENCES order_details(id),
+        CONSTRAINT fk_on_author FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 11. Table: order_sync_logs (inbound event inbox + outbound status updates)
+    // status: pending | success | failed | uncertain (sent, outcome unknown until reconciled)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS order_sync_logs (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        external_event_id VARCHAR(191) DEFAULT NULL,
+        order_id BIGINT UNSIGNED DEFAULT NULL,
+        direction VARCHAR(20) NOT NULL,
+        operation VARCHAR(50) NOT NULL,
+        status VARCHAR(20) NOT NULL,
+        attempt_count INT NOT NULL DEFAULT 1,
+        request_id VARCHAR(36) DEFAULT NULL,
+        requested_value VARCHAR(100) DEFAULT NULL,
+        actor_user_id VARCHAR(36) DEFAULT NULL,
+        http_status INT DEFAULT NULL,
+        error_code VARCHAR(100) DEFAULT NULL,
+        error_message VARCHAR(500) DEFAULT NULL,
+        matched_event_id BIGINT UNSIGNED DEFAULT NULL,
+        started_at DATETIME(3) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_order_sync_logs_event (external_event_id),
+        INDEX idx_order_sync_logs_order (order_id, operation, status),
+        INDEX idx_order_sync_logs_status (status, operation),
+        INDEX idx_order_sync_logs_matched (matched_event_id),
+        CONSTRAINT fk_osl_order FOREIGN KEY (order_id) REFERENCES order_details(id),
+        CONSTRAINT fk_osl_actor FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 12. Table: order_sync_state (last committed cursor of the WordPress events feed)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS order_sync_state (
+        name VARCHAR(50) PRIMARY KEY,
+        cursor_value VARCHAR(255) DEFAULT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 13. Table: analytics_thresholds (waiting-time limits saved by the Operation Manager)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS analytics_thresholds (
+        stage VARCHAR(20) PRIMARY KEY,
+        warning_minutes INT UNSIGNED NOT NULL,
+        critical_minutes INT UNSIGNED NOT NULL,
+        updated_by VARCHAR(36) DEFAULT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_at_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
     logger.info('Database tables initialized successfully');
     return true;
   } catch (error) {

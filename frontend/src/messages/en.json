@@ -5,6 +5,7 @@
   },
   "sidebar": {
     "overview": "Operation manager",
+    "analytics": "Order Analytics",
     "zones": "Zones",
     "branches": "Stores",
     "orders": "Orders",

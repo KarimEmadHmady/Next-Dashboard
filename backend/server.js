@@ -21,6 +21,10 @@ import areasRoutes from './src/modules/areas/areas.routes.js';
 import storesRoutes from './src/modules/stores/stores.routes.js';
 import syncRoutes from './src/modules/sync/sync.routes.js';
 import ordersRoutes from './src/modules/orders/orders.routes.js';
+import analyticsRoutes from './src/modules/analytics/analytics.routes.js';
+import webhooksRoutes from './src/modules/webhooks/webhooks.routes.js';
+import { parseExternalEvent } from './src/modules/webhooks/webhooks.service.js';
+import { OrderSyncService } from './src/modules/orders/orderSync.service.js';
 import { SyncService } from './src/services/sync.service.js';
 
 
@@ -51,10 +55,13 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-requested-with'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-requested-with', 'Idempotency-Key'],
     exposedHeaders: ['Content-Disposition', 'Content-Type', 'Retry-After'],
   })
 );
+
+// Webhooks need the raw body for signature checks, so they are mounted before the JSON parser
+app.use('/api/v1/webhooks', webhooksRoutes);
 
 // Body parsing with security size limit (100kb per CLAUDE.md)
 app.use(express.json({ limit: '100kb' }));
@@ -90,6 +97,7 @@ app.use('/api/v1/areas', areasRoutes);
 app.use('/api/v1/stores', storesRoutes);
 app.use('/api/v1/sync', syncRoutes);
 app.use('/api/v1/orders', ordersRoutes);
+app.use('/api/v1/analytics', analyticsRoutes);
 
 // ================== 404 & Centralized Error Handlers ==================
 app.use(notFound);
@@ -118,6 +126,30 @@ const startServer = async () => {
       });
     }, syncIntervalMinutes * 60 * 1000);
 
+    // Order reconciliation: registers new orders and settles status changes. 0 disables it.
+    const orderSyncSeconds = parseInt(process.env.ORDER_SYNC_INTERVAL_SECONDS || '120', 10);
+    const syncOrders = () =>
+      OrderSyncService.reconcile({ validateEvent: parseExternalEvent }).catch((err) => {
+        logger.error('Scheduled order sync failed, will retry on the next run:', err.message);
+      });
+    let orderSyncInterval = null;
+    if (orderSyncSeconds > 0) {
+      syncOrders();
+      orderSyncInterval = setInterval(syncOrders, orderSyncSeconds * 1000);
+      logger.info(`Scheduled order sync every ${orderSyncSeconds} seconds.`);
+    }
+
+    // New orders and changes from the WordPress events feed. 0 disables it.
+    const eventsSeconds = parseInt(process.env.ORDER_EVENTS_INTERVAL_SECONDS || '15', 10);
+    let eventsInterval = null;
+    if (eventsSeconds > 0) {
+      eventsInterval = setInterval(() => {
+        OrderSyncService.recoverEvents({ validateEvent: parseExternalEvent }).catch((err) => {
+          logger.error('Reading order events failed, will continue from the same place:', err.message);
+        });
+      }, eventsSeconds * 1000);
+    }
+
     const server = app.listen(port, () => {
       logger.info(`Roxy Store Backend is running on http://localhost:${port}`);
       logger.info(`Health check: http://localhost:${port}/api/v1/health`);
@@ -127,6 +159,8 @@ const startServer = async () => {
     const gracefulShutdown = async (signal) => {
       logger.info(`Received ${signal}. Shutting down gracefully...`);
       clearInterval(syncInterval);
+      clearInterval(orderSyncInterval);
+      clearInterval(eventsInterval);
       server.close(async () => {
         try {
           await pool.end();

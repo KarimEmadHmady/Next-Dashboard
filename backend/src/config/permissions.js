@@ -20,6 +20,12 @@ export const Permissions = Object.freeze({
   // Orders
   ORDER_READ: 'ORDER_READ',
   ORDER_UPDATE_STATUS: 'ORDER_UPDATE_STATUS',
+  ORDER_ASSIGN: 'ORDER_ASSIGN',
+  ORDER_PREPARE: 'ORDER_PREPARE',
+  ORDER_DELIVERY_HANDOFF: 'ORDER_DELIVERY_HANDOFF',
+  ORDER_DELIVERY_CONFIRM: 'ORDER_DELIVERY_CONFIRM',
+  ORDER_NOTE: 'ORDER_NOTE',
+  ORDER_SYNC: 'ORDER_SYNC',
 
   // Analytics
   ANALYTICS_ALL: 'ANALYTICS_ALL',
@@ -44,6 +50,12 @@ export const RolePermissions = Object.freeze({
     Permissions.STORE_READ,
     Permissions.ORDER_READ,
     Permissions.ORDER_UPDATE_STATUS,
+    Permissions.ORDER_ASSIGN,
+    Permissions.ORDER_PREPARE,
+    Permissions.ORDER_DELIVERY_HANDOFF,
+    Permissions.ORDER_DELIVERY_CONFIRM,
+    Permissions.ORDER_NOTE,
+    Permissions.ORDER_SYNC,
     Permissions.ANALYTICS_ALL,
     Permissions.ANALYTICS_AREA,
     Permissions.ANALYTICS_STORE,
@@ -59,6 +71,11 @@ export const RolePermissions = Object.freeze({
     Permissions.STORE_UPDATE,
     Permissions.STORE_READ,
     Permissions.ORDER_READ,
+    Permissions.ORDER_ASSIGN,
+    Permissions.ORDER_PREPARE,
+    Permissions.ORDER_DELIVERY_HANDOFF,
+    Permissions.ORDER_DELIVERY_CONFIRM,
+    Permissions.ORDER_NOTE,
     Permissions.ANALYTICS_AREA,
     Permissions.ANALYTICS_STORE,
     Permissions.OUT_OF_COVERAGE_READ,
@@ -71,10 +88,22 @@ export const RolePermissions = Object.freeze({
     Permissions.USER_STATUS,
     Permissions.STORE_READ,
     Permissions.ORDER_READ,
+    Permissions.ORDER_ASSIGN,
+    Permissions.ORDER_PREPARE,
+    Permissions.ORDER_DELIVERY_HANDOFF,
+    Permissions.ORDER_DELIVERY_CONFIRM,
+    Permissions.ORDER_NOTE,
     Permissions.ANALYTICS_STORE,
   ],
   [Roles.STORE_USER]: [
     Permissions.STORE_READ,
     Permissions.ORDER_READ,
+    // STORE_USER is further limited to orders assigned / handed over to them (see order.policy.js)
+    Permissions.ORDER_PREPARE,
+    Permissions.ORDER_DELIVERY_CONFIRM,
+    Permissions.ORDER_NOTE,
   ],
 });
+
+export const hasPermission = (role, permission) =>
+  Boolean(RolePermissions[role]?.includes(permission));

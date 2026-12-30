@@ -1,12 +1,15 @@
 {
-  "name": "trining-backend-mysql",
+  "name": "cinnabon Dashboard",
   "type": "module",
   "version": "1.0.0",
   "main": "server.js",
   "scripts": {
-    "test": "node tests/sync-and-errors.test.js && node tests/orders-scoping.test.js && node tests/verify-api.js",
+    "test": "node tests/sync-and-errors.test.js && node tests/orders-scoping.test.js && node tests/order-operations.test.js && node tests/dashboard-api.test.js && node tests/analytics.test.js && node tests/verify-api.js",
     "test:sync": "node tests/sync-and-errors.test.js",
     "test:orders": "node tests/orders-scoping.test.js",
+    "test:operations": "node tests/order-operations.test.js",
+    "test:dashboard-api": "node tests/dashboard-api.test.js",
+    "test:analytics": "node tests/analytics.test.js",
     "test:api": "node tests/verify-api.js",
     "start": "node server.js",
 
@@ -14,14 +17,14 @@
     "dev": "nodemon server.js"
   },
   "keywords": [
-    "trining-backend-mysql",
+    "cinnabon Dashboard",
     "management",
     "nodejs",
     "express"
   ],
   "author": "",
   "license": "ISC",
-  "description": "Backend for trining-backend-mysql",
+  "description": "Backend for cinnabon Dashboard",
   "dependencies": {
     "bcrypt": "^6.0.0",
     "body-parser": "^2.2.2",

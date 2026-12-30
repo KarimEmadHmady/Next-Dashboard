@@ -17,7 +17,7 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
         <Sidebar isSidebarOpen={isSidebarOpen} setSidebarOpen={setSidebarOpen} />
         
         {/* Main Content */}
-        <main className={`flex-1 bg-gray-50 ${locale === 'ar' ? 'sm:mr-64' : 'sm:ml-64'} ${locale === 'ar' ? 'pr-20 sm:pr-0' : 'pl-20 sm:pl-0'}`}>
+        <main className={`flex-1 min-w-0 bg-gray-50 ${locale === 'ar' ? 'sm:mr-64' : 'sm:ml-64'} ${locale === 'ar' ? 'pr-20 sm:pr-0' : 'pl-20 sm:pl-0'}`}>
           {children}
         </main>
       </div>

@@ -289,7 +289,7 @@ export default function UserModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={isRTL ? 'مثال: أحمد محمود' : 'e.g. Ahmed mahnoud'}
-                className="w-full h-11 rounded-xl border border-gray-200 pl-10 rtl:pl-3 rtl:pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 placeholder:text-gray-500"
+                className="w-full h-11 rounded-xl border border-gray-200 pl-10 rtl:pl-3 rtl:pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 text-gray-400 placeholder:text-gray-500"
               />
             </div>
           </div>
@@ -300,7 +300,7 @@ export default function UserModal({
               {isRTL ? 'البريد الإلكتروني *' : 'Email Address *'}
             </label>
             <div className="relative">
-              <FiMail className="absolute left-3 rtl:left-auto rtl:right-3 top-1/2 -translate-y-1/2 text-gray-400" />
+              <FiMail className="absolute left-3 rtl:left-auto rtl:right-3 top-1/2 -translate-y-1/2 text-gray-500" />
               <input
                 type="email"
                 required
@@ -327,7 +327,7 @@ export default function UserModal({
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="01012345678"
-                className="w-full h-11 rounded-xl border border-gray-200 pl-10 rtl:pl-3 rtl:pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 placeholder:text-gray-500"
+                className="w-full h-11 rounded-xl border border-gray-200 pl-10 rtl:pl-3 rtl:pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 text-gray-400 placeholder:text-gray-500"
               />
             </div>
           </div>

@@ -29,63 +29,10 @@ type CityData = {
  
 type Locale = "ar" | "en"
  
-const citiesData: CityData[] = [
-  {
-    id: 1,
-    name: { ar: "القاهرة - مدينة نصر", en: "Cairo - Nasr City" },
-    coordinates: { lat: 30.0444, lng: 31.2357 },
-    orders: 142,
-    percentage: 28.4,
-    color: "#ef4444",
-    region: { ar: "القاهرة", en: "Cairo" }
-  },
-  {
-    id: 2,
-    name: { ar: "الجيزة - 6 أكتوبر", en: "Giza - 6th October" },
-    coordinates: { lat: 29.9792, lng: 30.7293 },
-    orders: 118,
-    percentage: 23.6,
-    color: "#f59e0b",
-    region: { ar: "الجيزة", en: "Giza" }
-  },
-  {
-    id: 3,
-    name: { ar: "الإسكندرية - سيدي جابر", en: "Alexandria - Sidi Gaber" },
-    coordinates: { lat: 31.2057, lng: 29.9247 },
-    orders: 89,
-    percentage: 17.8,
-    color: "#3b82f6",
-    region: { ar: "الإسكندرية", en: "Alexandria" }
-  },
-  {
-    id: 4,
-    name: { ar: "المنصورة - وسط البلد", en: "Mansoura - Center" },
-    coordinates: { lat: 31.0364, lng: 31.3806 },
-    orders: 67,
-    percentage: 13.4,
-    color: "#22c55e",
-    region: { ar: "الدقهلية", en: "Dakahlia" }
-  },
-  {
-    id: 5,
-    name: { ar: "طنطا - الجيش", en: "Tanta - El Gish" },
-    coordinates: { lat: 30.7885, lng: 30.9991 },
-    orders: 45,
-    percentage: 9.0,
-    color: "#a855f7",
-    region: { ar: "الغربية", en: "Gharbia" }
-  },
-  {
-    id: 6,
-    name: { ar: "الزقازيق - الجامعة", en: "Zagazig - University" },
-    coordinates: { lat: 30.5746, lng: 31.5021 },
-    orders: 39,
-    percentage: 7.8,
-    color: "#06b6d4",
-    region: { ar: "الشرقية", en: "Sharqia" }
-  }
-]
- 
+// WordPress does not report orders that were refused for being out of coverage, so there is
+// nothing real to show yet. Fill this from the API once that data exists; never with samples.
+const citiesData: CityData[] = []
+
 const COLORS = ["#ef4444", "#f59e0b", "#3b82f6", "#22c55e", "#a855f7", "#06b6d4", "#f472b6"]
  
 export default function OutOfCoveragePage() {
@@ -168,6 +115,14 @@ export default function OutOfCoveragePage() {
         </div>
       </motion.div>
  
+      {citiesData.length === 0 && (
+        <div role="status" className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
+          {locale === "ar"
+            ? "لا توجد بيانات متاحة: ووردبريس لا يرسل حالياً الطلبات الواقعة خارج نطاق التغطية."
+            : "No data available: WordPress does not currently report out-of-coverage orders."}
+        </div>
+      )}
+
       {/* Filters */}
       <motion.div
         initial={{ opacity: 0, y: -10 }}
@@ -243,7 +198,7 @@ export default function OutOfCoveragePage() {
                 <p className="text-sm text-gray-600 mb-1">
                   {locale === "ar" ? "إجمالي الطلبات" : "Total Orders"}
                 </p>
-                <p className="text-3xl font-bold text-gray-900">{totalOrders.toLocaleString()}</p>
+                <p className="text-3xl font-bold text-gray-900">{citiesData.length ? totalOrders.toLocaleString() : "-"}</p>
                 <p className="text-xs text-gray-500 mt-1">
                   {locale === "ar" ? "آخر 30 يوم" : "Last 30 days"}
                 </p>
@@ -262,7 +217,7 @@ export default function OutOfCoveragePage() {
                 <p className="text-sm text-gray-600 mb-1">
                   {locale === "ar" ? "متوسط الطلبات" : "Average Orders"}
                 </p>
-                <p className="text-3xl font-bold text-gray-900">{avgOrders}</p>
+                <p className="text-3xl font-bold text-gray-900">{citiesData.length ? avgOrders : "-"}</p>
                 <p className="text-xs text-gray-500 mt-1">
                   {locale === "ar" ? "لكل مدينة" : "Per city"}
                 </p>
@@ -281,9 +236,9 @@ export default function OutOfCoveragePage() {
                 <p className="text-sm text-gray-600 mb-1">
                   {locale === "ar" ? "الأعلى طلباً" : "Most Requested"}
                 </p>
-                <p className="text-lg font-bold text-gray-900">{topCity?.name[locale]}</p>
+                <p className="text-lg font-bold text-gray-900">{topCity?.name[locale] ?? "-"}</p>
                 <p className="text-xs text-gray-500 mt-1">
-                  {topCity?.orders} {locale === "ar" ? "طلب" : "orders"}
+                  {topCity && <>{topCity.orders} {locale === "ar" ? "طلب" : "orders"}</>}
                 </p>
               </div>
               <div className="p-3 bg-red-100 rounded-full">

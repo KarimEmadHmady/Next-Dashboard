@@ -1,28 +1,50 @@
 import { query } from '../../config/db.js';
 import { Roles } from '../../config/roles.js';
-import { externalApi } from '../../services/externalApi.service.js';
+import { externalApi, unwrapEnvelope } from '../../services/externalApi.service.js';
 import { mapOrderToDTO, normalizeStatus } from './orders.mapper.js';
-import { NotFoundError } from '../../utils/errors.util.js';
+import { listEvents, decodeCursor } from './orderEvents.repository.js';
+import { OrderSyncService, rawOrderId } from './orderSync.service.js';
+import { getOrderCapabilities } from '../../policies/order.policy.js';
+import { NotFoundError, ValidationError } from '../../utils/errors.util.js';
+import { logger } from '../../utils/logger.util.js';
+import { toIso, utcQuery } from '../../utils/utc.util.js';
+import { localDay } from '../../utils/businessTime.util.js';
 
-// In-memory cache for scoped orders
-const cache = new Map();
+const DETAILS_SQL = `
+  SELECT d.*, a.name AS assigned_name, p.name AS preparation_name, c.name AS delivery_name,
+         h.name AS delivery_started_by_name, f.name AS delivery_confirmed_by_name
+  FROM order_details d
+  LEFT JOIN users a ON a.id = d.assigned_employee_id
+  LEFT JOIN users p ON p.id = d.preparation_employee_id
+  LEFT JOIN users c ON c.id = d.delivery_employee_id
+  LEFT JOIN users h ON h.id = d.delivery_started_by_id
+  LEFT JOIN users f ON f.id = d.delivery_confirmed_by_id`;
 
-function getCache(key) {
-  const item = cache.get(key);
-  if (!item) return null;
-  if (Date.now() > item.expiresAt) {
-    cache.delete(key);
-    return null;
-  }
-  return item.data;
-}
+const person = (id, name) => (id ? { id, name } : null);
 
-function setCache(key, data, ttlSeconds = 30) {
-  cache.set(key, {
-    data,
-    expiresAt: Date.now() + ttlSeconds * 1000,
-  });
-}
+/** Local operational block of an order. Null timestamps mean "has not happened". */
+const mapLocalDetails = (row) =>
+  row && {
+    stage: row.local_workflow_status,
+    receivedAt: toIso(row.received_at),
+    discoverySource: row.discovery_source,
+    assignedEmployee: person(row.assigned_employee_id, row.assigned_name),
+    assignedAt: toIso(row.assigned_at),
+    preparationEmployee: person(row.preparation_employee_id, row.preparation_name),
+    preparationStartedAt: toIso(row.preparation_started_at),
+    preparationCompletedAt: toIso(row.preparation_completed_at),
+    deliveryEmployee: person(row.delivery_employee_id, row.delivery_name),
+    deliveryStartedBy: person(row.delivery_started_by_id, row.delivery_started_by_name),
+    deliveryStartedAt: toIso(row.delivery_started_at),
+    deliveryConfirmedBy: person(row.delivery_confirmed_by_id, row.delivery_confirmed_by_name),
+    deliveredAt: toIso(row.delivered_at),
+  };
+
+const SORT_KEYS = {
+  date: (o) => (o.date ? Date.parse(o.date) : 0),
+  total: (o) => o.total,
+  id: (o) => Number(o.id),
+};
 
 export class OrdersService {
   /**
@@ -103,255 +125,224 @@ export class OrdersService {
     return new Set();
   }
 
+  /** FAIL-CLOSED: only OPERATION_MANAGER (allowed = null) sees orders without a mapped branch. */
+  static isInScope(order, allowedBranchIds) {
+    if (allowedBranchIds === null) return true;
+    if (order.externalBranchId === null || order.externalBranchId === undefined) return false;
+    return allowedBranchIds.has(order.externalBranchId);
+  }
+
+  /**
+   * Every order this actor may see, as DTOs, from the complete external feed.
+   * WordPress ignores branch, area and date filters, so scoping and filtering happen here.
+   */
+  static async getScopedOrders({ actor, storeId, areaId }) {
+    const storeMap = await this.getActiveStoreMap();
+    const allowedBranchIds = await this.resolveActorScope(actor, storeMap, { storeId, areaId });
+    const { orders, complete, fetchedAt } = await OrderSyncService.getSnapshot();
+    const maskPII = actor.role === Roles.STORE_USER;
+    return {
+      orders: orders
+        .map((raw) => mapOrderToDTO(raw, { storeMap, maskPII }))
+        .filter((order) => this.isInScope(order, allowedBranchIds)),
+      complete,
+      fetchedAt,
+    };
+  }
+
+  /** Map of external order id -> order_details row (with employee names). */
+  static async getDetailsMap(orderIds) {
+    if (orderIds.length === 0) return new Map();
+    const rows = await utcQuery(`${DETAILS_SQL} WHERE d.external_order_id IN (?)`, [orderIds]);
+    return new Map(rows.map((r) => [String(r.external_order_id), r]));
+  }
+
   /**
    * List orders with automatic scoping and fail-closed security
    */
   static async listOrders({ actor, filters = {} }) {
     const {
-      page = 1,
-      limit = 20,
-      status,
-      search,
-      orderby = 'date',
-      order = 'DESC',
-      storeId,
-      areaId,
+      page = 1, limit = 20, status, search, orderby = 'date', order = 'DESC',
+      storeId, areaId, dateFrom, dateTo, stage,
     } = filters;
 
-    const ttlSeconds = parseInt(process.env.ORDERS_CACHE_TTL_SECONDS || '30', 10);
-    const scopeKey = `${actor.role}:${actor.areaId || 'none'}:${actor.storeId || 'none'}:${actor.id}`;
-    const cacheKey = `orders:list:${scopeKey}:${JSON.stringify(filters)}`;
+    const { orders, complete, fetchedAt } = await this.getScopedOrders({ actor, storeId, areaId });
+    let list = orders;
 
-    const cached = getCache(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
-    const storeMap = await this.getActiveStoreMap();
-    const allowedBranchIds = await this.resolveActorScope(actor, storeMap, { storeId, areaId });
-
-    // When Super Admin has no local filters (storeId, areaId, search), we can delegate pagination to the external API
-    const isDirectExternalPagination = allowedBranchIds === null && !storeId && !areaId && !search;
-
-    // Fetch external orders
-    const externalParams = {
-      page: isDirectExternalPagination ? page : 1,
-      limit: isDirectExternalPagination ? limit : 100, // Fetch broader set if we need to filter server-side
-      ...(status ? { status } : {}),
-      ...(search ? { search } : {}),
-      ...(orderby ? { orderby } : {}),
-      ...(order ? { order } : {}),
-    };
-
-    let rawList = [];
-    let externalPagination = null;
-    try {
-      const res = await externalApi.getAdminOrders(externalParams);
-      const resData = res.data;
-      if (Array.isArray(resData)) {
-        rawList = resData;
-      } else if (resData && Array.isArray(resData.data)) {
-        rawList = resData.data;
-      } else if (resData && Array.isArray(resData.data?.results)) {
-        rawList = resData.data.results;
-        externalPagination = resData.data.pagination || null;
-      } else if (resData && Array.isArray(resData.orders)) {
-        rawList = resData.orders;
-      } else if (resData && Array.isArray(resData.results)) {
-        rawList = resData.results;
-      }
-    } catch (err) {
-      // If external call fails due to unconfigured credentials, rethrow mapped error
-      throw err;
-    }
-
-    const maskPII = actor.role === Roles.STORE_USER;
-
-    // Map each raw order to DTO
-    const dtos = rawList.map((raw) => mapOrderToDTO(raw, { storeMap, maskPII }));
-
-    // FAIL-CLOSED Scoping filter:
-    // If actor is not OPERATION_MANAGER, only orders with a valid externalBranchId matching allowedBranchIds are retained.
-    // If externalBranchId is null or missing, non-OPERATION_MANAGER sees NOTHING.
-    const scopedList = dtos.filter((orderDto) => {
-      if (allowedBranchIds === null) {
-        return true; // OPERATION_MANAGER sees all
-      }
-      if (orderDto.externalBranchId === null || orderDto.externalBranchId === undefined) {
-        return false; // FAIL-CLOSED
-      }
-      return allowedBranchIds.has(orderDto.externalBranchId);
-    });
-
-    // Optional status filter in case external API did not apply it
-    let filteredList = scopedList;
     if (status) {
-      const normalizedQueryStatus = normalizeStatus(status);
-      filteredList = filteredList.filter((o) => normalizeStatus(o.status) === normalizedQueryStatus);
+      const wanted = normalizeStatus(status);
+      list = list.filter((o) => o.status === wanted);
     }
-
-    // Optional local search filter (in case external API ignores search parameter)
-    if (search) {
-      const q = String(search).toLowerCase().trim();
-      filteredList = filteredList.filter((o) => {
-        return (
-          String(o.orderNumber || '').toLowerCase().includes(q) ||
-          String(o.id || '').toLowerCase().includes(q) ||
-          String(o.customer?.name || '').toLowerCase().includes(q) ||
-          String(o.customer?.phone || '').toLowerCase().includes(q) ||
-          String(o.customer?.email || '').toLowerCase().includes(q)
-        );
+    if (dateFrom || dateTo) {
+      list = list.filter((o) => {
+        const day = o.date && localDay(o.date);
+        return day && (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
       });
     }
-
-    let paginatedItems;
-    let total;
-    let totalPages;
-
-    if (isDirectExternalPagination && externalPagination) {
-      paginatedItems = filteredList;
-      total = Number(externalPagination.total ?? filteredList.length);
-      totalPages = Number(externalPagination.total_pages ?? Math.ceil(total / limit) ?? 1);
-    } else {
-      total = filteredList.length;
-      const startIndex = (page - 1) * limit;
-      paginatedItems = filteredList.slice(startIndex, startIndex + limit);
-      totalPages = Math.ceil(total / limit) || 1;
+    if (search) {
+      // Runs on the DTO, so STORE_USER cannot probe masked phone numbers or emails
+      const q = String(search).toLowerCase().trim();
+      list = list.filter((o) =>
+        [o.orderNumber, o.id, o.customer?.name, o.customer?.phone, o.customer?.email].some((value) =>
+          String(value ?? '').toLowerCase().includes(q)
+        )
+      );
     }
 
-    const result = {
-      data: paginatedItems,
+    let details = null;
+    if (stage) {
+      details = await this.getDetailsMap(list.map((o) => String(o.id)));
+      list = list.filter((o) => details.get(String(o.id))?.local_workflow_status === stage);
+    }
+
+    // The feed already arrives newest first
+    const direction = String(order).toUpperCase() === 'ASC' ? 1 : -1;
+    if (orderby !== 'date' || direction === 1) {
+      const key = SORT_KEYS[orderby] || SORT_KEYS.date;
+      list = [...list].sort((a, b) => direction * (key(a) - key(b)));
+    }
+
+    const total = list.length;
+    const start = (page - 1) * limit;
+    const pageItems = list.slice(start, start + limit);
+    details = details || (await this.getDetailsMap(pageItems.map((o) => String(o.id))));
+
+    return {
+      data: pageItems.map((o) => ({ ...o, local: mapLocalDetails(details.get(String(o.id))) || null })),
       meta: {
         page: Number(page),
         limit: Number(limit),
         total,
-        totalPages,
+        totalPages: Math.ceil(total / limit) || 1,
+        complete,
+        syncedAt: toIso(fetchedAt),
       },
     };
-
-    setCache(cacheKey, result, ttlSeconds);
-    return result;
   }
 
   /**
-   * Get single order by ID with fail-closed scoping (returns 404 if out of scope)
+   * One order, or 404 when it does not exist or is outside the actor's scope.
+   * Always registered locally by the time this returns.
    */
-  static async getOrderById({ actor, id }) {
-    const ttlSeconds = parseInt(process.env.ORDERS_CACHE_TTL_SECONDS || '30', 10);
-    const scopeKey = `${actor.role}:${actor.areaId || 'none'}:${actor.storeId || 'none'}`;
-    const cacheKey = `orders:item:${scopeKey}:${id}`;
-
-    const cached = getCache(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
+  static async loadScopedOrder({ actor, id, withItems = false }) {
     const storeMap = await this.getActiveStoreMap();
     const allowedBranchIds = await this.resolveActorScope(actor, storeMap);
+    const fetchFresh = async () => {
+      const asOf = new Date();
+      const order = await OrderSyncService.fetchFresh(id);
+      if (order) await OrderSyncService.ingest([order], { asOf });
+      return order;
+    };
 
-    let rawOrder = null;
-    try {
-      const res = await externalApi.getOrderById(id);
-      if (res && res.ok && res.data) {
-        rawOrder = res.data?.data || res.data;
-        if (rawOrder && rawOrder.status === 404) {
-          rawOrder = null;
-        }
-      }
-    } catch (err) {
-      // Ignore and fallback to admin orders search
-    }
-
-    // Fallback: search in admin orders list
-    if (!rawOrder) {
+    let raw = null;
+    if (withItems) {
       try {
-        const adminRes = await externalApi.getAdminOrders({ search: id, limit: 100 });
-        const list =
-          adminRes.data?.data?.results ||
-          adminRes.data?.data ||
-          adminRes.data?.results ||
-          adminRes.data ||
-          [];
-        if (Array.isArray(list)) {
-          rawOrder = list.find((o) => String(o.order_id || o.id) === String(id)) || null;
-        }
-      } catch (e) {
-        // Ignore fallback error
+        // Only the dashboard details route has line items
+        if (await externalApi.usesDashboardApi()) raw = await fetchFresh();
+      } catch (error) {
+        logger.warn(`[Orders] Details unavailable for order ${id}: ${error.code || error.message}`);
       }
     }
-
-    if (!rawOrder) {
-      throw new NotFoundError('Order not found');
+    if (!raw) {
+      const { orders } = await OrderSyncService.getSnapshot();
+      raw = orders.find((o) => rawOrderId(o) === String(id)) || (await fetchFresh());
     }
+    if (!raw) throw new NotFoundError('Order not found');
 
-    const maskPII = actor.role === Roles.STORE_USER;
-    const orderDto = mapOrderToDTO(rawOrder, { storeMap, maskPII });
-
-    // FAIL-CLOSED: if out of scope or branch missing for scoped roles, return 404
-    if (allowedBranchIds !== null) {
-      if (
-        orderDto.externalBranchId === null ||
-        orderDto.externalBranchId === undefined ||
-        !allowedBranchIds.has(orderDto.externalBranchId)
-      ) {
-        throw new NotFoundError('Order not found');
-      }
-    }
-
-    setCache(cacheKey, orderDto, ttlSeconds);
-    return orderDto;
+    const order = mapOrderToDTO(raw, { storeMap, maskPII: actor.role === Roles.STORE_USER });
+    if (!this.isInScope(order, allowedBranchIds)) throw new NotFoundError('Order not found');
+    return withItems ? { order, allowedTransitions: raw.allowed_transitions || null } : order;
   }
 
   /**
-   * Get timeline for order with fail-closed scoping
+   * Order details: external data, local workflow, assignment history, notes and allowed actions
    */
-  static async getOrderTimeline({ actor, id }) {
-    // Check access first via getOrderById (throws 404 if out of scope or unmapped)
-    await this.getOrderById({ actor, id });
+  static async getOrderById({ actor, id }) {
+    const { order, allowedTransitions } = await this.loadScopedOrder({ actor, id, withItems: true });
 
-    try {
-      const res = await externalApi.getOrderTimeline(id);
-      const timelineData = res.data?.data || res.data || [];
-      return Array.isArray(timelineData) ? timelineData : [];
-    } catch (err) {
-      return [];
-    }
+    const row = (await this.getDetailsMap([String(id)])).get(String(id));
+    const [assignments, notes] = await Promise.all([
+      utcQuery(
+        `SELECT x.*, e.name AS employee_name, b.name AS assigned_by_name FROM order_assignments x
+         LEFT JOIN users e ON e.id = x.employee_id LEFT JOIN users b ON b.id = x.assigned_by_user_id
+         WHERE x.order_id = ? ORDER BY x.id DESC`, [row.id]),
+      utcQuery(
+        `SELECT n.*, u.name AS author_name FROM order_notes n
+         LEFT JOIN users u ON u.id = n.created_by_user_id WHERE n.order_id = ? ORDER BY n.id DESC`, [row.id]),
+    ]);
+
+    return {
+      ...order,
+      // May be newer than the shared snapshot when a webhook or status change just arrived
+      status: row.external_status || order.status,
+      local: mapLocalDetails(row),
+      assignments: assignments.map((x) => ({
+        id: x.id,
+        employee: person(x.employee_id, x.employee_name),
+        assignedBy: person(x.assigned_by_user_id, x.assigned_by_name),
+        assignedAt: toIso(x.assigned_at),
+        unassignedAt: toIso(x.unassigned_at),
+        note: x.note,
+      })),
+      notes: notes.map((n) => ({
+        id: n.id,
+        note: n.note,
+        visibility: n.visibility,
+        createdBy: person(n.created_by_user_id, n.author_name),
+        createdAt: toIso(n.noted_at),
+      })),
+      actions: getOrderCapabilities({
+        actor,
+        details: { ...row, store_id: order.storeId },
+        // Only valid for the status it came with
+        allowedTransitions: row.external_status === order.status ? allowedTransitions : null,
+      }),
+    };
   }
 
   /**
-   * Get order statuses with normalized slugs
+   * Combined timeline from the local ledger. WordPress is not called to render it.
+   */
+  static async getOrderTimeline({ actor, id, cursor = null, limit = 100 }) {
+    const position = cursor ? decodeCursor(cursor) : null;
+    if (cursor && !position) throw new ValidationError('Invalid timeline cursor');
+
+    const order = await this.loadScopedOrder({ actor, id });
+    const row = (await this.getDetailsMap([String(order.id)])).get(String(order.id));
+    return { order_id: order.id, ...(await listEvents({ orderId: row.id, cursor: position, limit })) };
+  }
+
+  /**
+   * Order statuses with normalized slugs. meta.source tells live data from the standard fallback list.
    */
   static async getOrderStatuses() {
     try {
-      const res = await externalApi.getOrderStatuses();
-      const rawStatuses = res.data?.data || res.data || [];
-
-      if (Array.isArray(rawStatuses)) {
-        return rawStatuses.map((s) => {
-          if (typeof s === 'string') {
-            return {
-              slug: normalizeStatus(s),
-              name: s.replace(/^wc-/, ''),
-            };
-          }
-          return {
-            slug: normalizeStatus(s.slug || s.status || s.key),
-            name: s.name || s.label || s.title || normalizeStatus(s.slug),
-          };
-        });
-      }
-    } catch (err) {
-      // Fallback to standard WooCommerce order statuses normalized
+      const data = unwrapEnvelope(await externalApi.getOrderStatuses());
+      // The older route sends an object ({ "wc-pending": "Pending payment" })
+      const label = (s) => (typeof s === 'string' ? s : s?.label || s?.status_label || s?.name || s?.title);
+      const list = Array.isArray(data) ? data : data.statuses || data.results || data;
+      const entries = Array.isArray(list)
+        ? list.map((s) => (typeof s === 'string' ? [s, s] : [s.status || s.slug || s.key, label(s)]))
+        : Object.entries(list).map(([slug, value]) => [slug, label(value)]);
+      const statuses = entries
+        .filter(([slug]) => slug)
+        .map(([slug, name]) => ({ slug: normalizeStatus(slug), name: name || normalizeStatus(slug) }));
+      if (statuses.length > 0) return { data: statuses, meta: { source: 'live' } };
+    } catch (error) {
+      logger.warn(`[Orders] Using fallback statuses: ${error.code || error.message}`);
     }
 
-    return [
-      { slug: 'pending', name: 'Pending payment' },
-      { slug: 'processing', name: 'Processing' },
-      { slug: 'on-hold', name: 'On hold' },
-      { slug: 'completed', name: 'Completed' },
-      { slug: 'cancelled', name: 'Cancelled' },
-      { slug: 'refunded', name: 'Refunded' },
-      { slug: 'failed', name: 'Failed' },
-    ];
+    return {
+      data: [
+        { slug: 'pending', name: 'Pending payment' },
+        { slug: 'processing', name: 'Processing' },
+        { slug: 'on-hold', name: 'On hold' },
+        { slug: 'completed', name: 'Completed' },
+        { slug: 'cancelled', name: 'Cancelled' },
+        { slug: 'refunded', name: 'Refunded' },
+        { slug: 'failed', name: 'Failed' },
+      ],
+      meta: { source: 'fallback' },
+    };
   }
 }

@@ -240,21 +240,21 @@ export default function BranchResponsiblePage() {
               <div>
                 {/* Header Row: Avatar, Name & Status */}
                 <div className="flex items-start justify-between gap-3 mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 flex items-center justify-center text-orange-600 font-bold text-lg">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-12 h-12 flex-shrink-0 rounded-2xl bg-orange-50 border border-orange-100 flex items-center justify-center text-orange-600 font-bold text-lg">
                       {manager.name.charAt(0).toUpperCase()}
                     </div>
-                    <div>
-                      <h3 className="font-bold text-gray-900 group-hover:text-teal-600 transition-colors">
+                    <div className="min-w-0 flex-1">
+                      <h3 title={manager.name} className="truncate font-bold text-gray-900 group-hover:text-teal-600 transition-colors">
                         {manager.name}
                       </h3>
-                      <p className="text-xs text-gray-500">{manager.email}</p>
+                      <p dir="ltr" title={manager.email} className="truncate rtl:text-right text-xs text-gray-500">{manager.email}</p>
                     </div>
                   </div>
 
                   {/* Status Badge */}
                   <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    className={`inline-flex flex-shrink-0 whitespace-nowrap items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                       manager.isActive
                         ? "bg-green-50 text-green-700 border border-green-200"
                         : "bg-red-50 text-red-700 border border-red-200"
@@ -380,7 +380,7 @@ export default function BranchResponsiblePage() {
             <div className="space-y-4 py-4 border-y border-gray-100 text-sm">
               <div className="flex items-center justify-between">
                 <span className="text-gray-500">{isRTL ? "البريد الإلكتروني:" : "Email:"}</span>
-                <span className="font-semibold text-gray-800">{selectedManager.email}</span>
+                <span className="font-semibold text-gray-800 min-w-0 break-all text-end ms-4">{selectedManager.email}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-gray-500">{isRTL ? "رقم الهاتف:" : "Phone:"}</span>

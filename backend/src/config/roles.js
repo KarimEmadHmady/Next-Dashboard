@@ -15,6 +15,7 @@ export const RoleHierarchy = Object.freeze({
 export const AllowedPagesByRole = Object.freeze({
   [Roles.OPERATION_MANAGER]: [
     'manager',
+    'analytics',
     'area-manager',
     'branch-manager',
     'branch-responsible',

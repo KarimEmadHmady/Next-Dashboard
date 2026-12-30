@@ -59,6 +59,21 @@ export const globalRateLimiter = createRateLimiter({
   message: 'Too many requests. Please slow down.',
 });
 
+// 6. Manual order reconciliation: 10 / 5 min per user
+export const orderSyncRateLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  message: 'Order sync limit exceeded. Please wait a few minutes.',
+  keyGenerator: (req) => (req.user?.id ? `order_sync_${req.user.id}` : (req.ip || 'unknown')),
+});
+
+// 7. Incoming WordPress webhooks: 600 / min (all come from one server, so the global limit is too low)
+export const webhookRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 600,
+  message: 'Too many webhook deliveries.',
+});
+
 // 5. Sync rate limit: 5 / hour per user/IP
 export const syncRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1000,

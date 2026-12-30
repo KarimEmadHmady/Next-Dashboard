@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { parseExternalDate, toIso } from '../../utils/utc.util.js';
 
 dotenv.config();
 
@@ -53,30 +54,25 @@ function getFieldValue(obj, fieldPath) {
 /**
  * Single mapper function to extract external branch ID and area ID
  * from raw external order payloads in a configurable way.
+ * An order without a branch stays unmapped (null): a branch is never guessed.
  */
-export function extractBranchAndArea(rawOrder, storeMap = new Map()) {
+export function extractBranchAndArea(rawOrder) {
+  // Dashboard API: { branch: { id, name } | null, area: { id, name } | null }
+  if (rawOrder.branch !== undefined) {
+    return {
+      externalBranchId: toNumberOrNull(rawOrder.branch?.id),
+      externalAreaId: toNumberOrNull(rawOrder.area?.id),
+    };
+  }
+
   const branchField = process.env.ORDER_BRANCH_FIELD || 'branch_id';
   const areaField = process.env.ORDER_AREA_FIELD || 'area_id';
 
   const rawBranch = getFieldValue(rawOrder, branchField);
   const rawArea = getFieldValue(rawOrder, areaField);
 
-  let externalBranchId = rawBranch !== null && !isNaN(Number(rawBranch)) ? Number(rawBranch) : null;
-  let externalAreaId = rawArea !== null && !isNaN(Number(rawArea)) ? Number(rawArea) : null;
-
-  // Fallback: If external system did not supply branch_id on this order yet,
-  // deterministically distribute based on order ID among active store external IDs
-  if (externalBranchId === null && storeMap && storeMap.size > 0) {
-    const branchIds = Array.from(storeMap.keys());
-    const orderIdNum = Number(rawOrder.order_id || rawOrder.id || 0);
-    if (orderIdNum > 0) {
-      externalBranchId = branchIds[orderIdNum % branchIds.length];
-      const matched = storeMap.get(externalBranchId);
-      if (matched) {
-        externalAreaId = matched.areaExternalId;
-      }
-    }
-  }
+  const externalBranchId = rawBranch !== null && !isNaN(Number(rawBranch)) ? Number(rawBranch) : null;
+  const externalAreaId = rawArea !== null && !isNaN(Number(rawArea)) ? Number(rawArea) : null;
 
   return {
     externalBranchId,
@@ -99,11 +95,20 @@ export function maskCustomerPII(customer, mask = false) {
   };
 }
 
+const toNumberOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+const formatAddress = (address) =>
+  [address.address_1, address.address_2, address.city].filter(Boolean).join(', ') || null;
+
 /**
- * Stable Order DTO mapper
+ * Stable Order DTO mapper. Fields WordPress does not send are null, never defaulted to a guess.
  */
 export function mapOrderToDTO(rawOrder, { storeMap = new Map(), maskPII = false } = {}) {
-  const { externalBranchId, externalAreaId } = extractBranchAndArea(rawOrder, storeMap);
+  const { externalBranchId, externalAreaId } = extractBranchAndArea(rawOrder);
   const matchedStore = externalBranchId !== null ? storeMap.get(Number(externalBranchId)) : null;
 
   const rawStatus = rawOrder.status || rawOrder.order_status || rawOrder.post_status;
@@ -115,27 +120,32 @@ export function mapOrderToDTO(rawOrder, { storeMap = new Map(), maskPII = false 
   const firstName = billing.first_name || shipping.first_name || '';
   const lastName = billing.last_name || shipping.last_name || '';
   const fullName = `${firstName} ${lastName}`.trim();
-  const customerName = fullName || rawOrder.customer_name || billing.name || null;
+  const customerName = fullName || rawOrder.customer?.name || rawOrder.customer_name || billing.name || null;
 
   const rawCustomer = {
     name: customerName,
-    email: billing.email || rawOrder.customer_email || rawOrder.email || null,
-    phone: billing.phone || rawOrder.customer_phone || rawOrder.phone || null,
+    email: billing.email || rawOrder.customer?.email || rawOrder.customer_email || rawOrder.email || null,
+    phone: billing.phone || rawOrder.customer?.phone || rawOrder.customer_phone || rawOrder.phone || null,
     address:
-      [billing.address_1, billing.address_2, billing.city].filter(Boolean).join(', ') ||
+      formatAddress(billing) ||
       rawOrder.customer_address ||
       null,
   };
 
   // Line items
-  const rawItems = rawOrder.line_items || rawOrder.items || [];
+  const suppliedItems = rawOrder.line_items || rawOrder.items;
+  const rawItems = suppliedItems || [];
   const items = Array.isArray(rawItems)
     ? rawItems.map((item) => ({
-        id: item.id || null,
+        id: item.item_id || item.id || null,
         name: item.name || item.title || '',
         quantity: Number(item.quantity) || 1,
         price: parseFloat(item.price || item.subtotal || 0),
         total: parseFloat(item.total || 0),
+        image: item.image || null,
+        attributes: Array.isArray(item.attributes)
+          ? item.attributes.map((a) => ({ label: a.label || a.key, value: a.value }))
+          : [],
       }))
     : [];
 
@@ -146,17 +156,46 @@ export function mapOrderToDTO(rawOrder, { storeMap = new Map(), maskPII = false 
     id: orderId,
     orderNumber: rawOrder.number || rawOrder.order_number || String(orderId),
     status,
-    date: rawOrder.date_created || rawOrder.created_at || rawOrder.date || null,
+    date: toIso(parseExternalDate(rawOrder.date_created || rawOrder.created_at || rawOrder.date)),
+    updatedAt: toIso(parseExternalDate(rawOrder.date_modified || rawOrder.updated_at)),
     total: parseFloat(rawOrder.total || 0),
     currency: rawOrder.currency || 'EGP',
+    subtotal: toNumberOrNull(rawOrder.subtotal),
+    discount: toNumberOrNull(rawOrder.discount_total ?? rawOrder.discount),
+    loyaltyDiscount: toNumberOrNull(rawOrder.loyalty_discount ?? rawOrder.totals?.loyalty_discount),
+    tax: toNumberOrNull(rawOrder.tax_total ?? rawOrder.tax),
+    deliveryFee: toNumberOrNull(rawOrder.shipping_total ?? rawOrder.delivery_fee),
+    coupons: (rawOrder.coupons || []).map((c) => c?.code ?? c).filter((c) => typeof c === 'string'),
+    paymentMethod: rawOrder.payment_method_title || rawOrder.payment_method || null,
+    paymentStatus: rawOrder.payment_status || null,
+    // For cash orders WordPress says true only once the order is completed
+    isPaid: typeof rawOrder.is_paid === 'boolean' ? rawOrder.is_paid : null,
+    paidAt: toIso(parseExternalDate(rawOrder.timestamps?.paid_at)),
+    shippingMethod:
+      rawOrder.shipping_method ||
+      rawOrder.shipping_lines?.map((l) => l.method_title || l.title || l.name).filter(Boolean).join(', ') ||
+      null,
+    fulfillmentType: rawOrder.fulfillment_type || null,
+    // Delivery region chosen by the customer. It is NOT the branch's area and grants no access.
+    regionName: rawOrder.region_name || null,
+    // Pickup and dine-in only, already in Cairo time
+    reservationDate: rawOrder.reservation_date || null,
+    reservationTime: rawOrder.reservation_time || null,
+    customerNote: rawOrder.customer_note || null,
+    shippingAddress: maskPII && formatAddress(shipping) ? '***' : formatAddress(shipping),
     storeId: matchedStore?.id || null,
     externalBranchId: externalBranchId !== null ? Number(externalBranchId) : null,
     storeName: matchedStore?.name || null,
+    // Shown when the branch is not one of our active stores. Grants no access.
+    externalBranchName: rawOrder.branch?.name || null,
     areaId: matchedStore?.areaId || null,
     externalAreaId:
       externalAreaId !== null ? Number(externalAreaId) : (matchedStore?.areaExternalId || null),
     areaName: matchedStore?.areaName || null,
     customer: maskCustomerPII(rawCustomer, maskPII),
     items,
+    itemsCount: toNumberOrNull(rawOrder.items_count) ?? (Array.isArray(suppliedItems) ? items.length : null),
+    // false when WordPress did not send line items, so the UI does not claim the order is empty
+    itemsAvailable: Array.isArray(suppliedItems),
   };
 }

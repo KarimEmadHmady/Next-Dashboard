@@ -58,8 +58,11 @@ export class MethodNotAllowedError extends AppError {
 }
 
 export class ExternalServiceError extends AppError {
-  constructor(message = 'External service error', code = 'EXTERNAL_SERVICE_ERROR', details = null) {
+  constructor(message = 'External service error', code = 'EXTERNAL_SERVICE_ERROR', details = null, httpStatus = null) {
     super(message, 502, code, details);
+    // HTTP status returned by the external service (null for network failures / invalid payloads).
+    // Upstream 401/403 deliberately stay 502 for our clients: a 401 would log the dashboard user out.
+    this.httpStatus = httpStatus;
   }
 }
 

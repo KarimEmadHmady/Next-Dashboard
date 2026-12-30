@@ -1,9 +1,9 @@
+import { setupTestDb } from './helpers/testDb.js';
 import assert from 'node:assert';
 import { externalApi } from '../src/services/externalApi.service.js';
 import { OrdersService } from '../src/modules/orders/orders.service.js';
 import { Roles } from '../src/config/roles.js';
 import { query } from '../src/config/db.js';
-import { NotFoundError } from '../src/utils/errors.util.js';
 
 async function runOrdersScopingTests() {
   console.log('🧪 Starting Orders Module Scoping & Fail-Closed Tests...\n');
@@ -18,6 +18,8 @@ async function runOrdersScopingTests() {
       process.exit(1);
     }
   }
+
+  await setupTestDb();
 
   // 1. Fetch real store and area records from DB mirror
   const stores = await query(`
@@ -107,18 +109,12 @@ async function runOrdersScopingTests() {
     },
   ];
 
-  // Mock externalApi.getAdminOrders and getOrderById
+  // Mock the older order feed; no request leaves this test
   externalApi.getAdminOrders = async () => {
     return { status: 200, ok: true, data: mockOrdersList };
   };
 
-  externalApi.getOrderById = async (id) => {
-    const found = mockOrdersList.find((o) => String(o.id) === String(id));
-    if (!found) {
-      throw new NotFoundError('Order not found externally');
-    }
-    return { status: 200, ok: true, data: found };
-  };
+  externalApi.usesDashboardApi = async () => false;
 
   // Actors
   const opManager = {
